@@ -204,6 +204,7 @@ h1 {
 .add-pair-wrapper {
   display: flex;
   justify-content: center;
+  margin-top: 1.5rem;
   margin-bottom: 1.75rem;
 }
 
@@ -223,8 +224,36 @@ h1 {
 
 .drop-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.5rem;
+}
+
+.slot-delete-btn {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.slot-delete-btn:hover:not(:disabled) {
+  color: var(--color-danger);
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.slot-delete-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .drop-zone {
