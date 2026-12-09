@@ -25,7 +25,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
 export default function App() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark');
-  const [holeriteFile, setHoleriteFile] = useState(null);
+  const [holeriteFiles, setHoleriteFiles] = useState([]);
+  const [comprovanteFiles, setComprovanteFiles] = useState([]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -35,7 +36,6 @@ export default function App() {
   const toggleTheme = () => {
     setTheme(prev => (prev === 'dark' ? 'light' : 'dark'));
   };
-  const [comprovanteFile, setComprovanteFile] = useState(null);
   
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -47,40 +47,62 @@ export default function App() {
   const holeriteInputRef = useRef(null);
   const comprovanteInputRef = useRef(null);
 
+  const isPdfFile = (file) =>
+    file && (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
+
+  const addFiles = (incomingFiles, type) => {
+    const fileArray = Array.from(incomingFiles || []);
+    if (fileArray.length === 0) return;
+
+    const validPdfs = fileArray.filter(isPdfFile);
+    const hasInvalid = validPdfs.length !== fileArray.length;
+
+    if (validPdfs.length === 0) {
+      setError('Por favor, envie apenas arquivos PDF.');
+      return;
+    }
+
+    const setter = type === 'holerite' ? setHoleriteFiles : setComprovanteFiles;
+    setter(prev => {
+      const existingKeys = new Set(prev.map(f => `${f.name}-${f.size}-${f.lastModified}`));
+      const uniqueNew = validPdfs.filter(
+        f => !existingKeys.has(`${f.name}-${f.size}-${f.lastModified}`)
+      );
+      return [...prev, ...uniqueNew];
+    });
+
+    if (hasInvalid) {
+      setError('Alguns arquivos ignorados: envie apenas arquivos PDF.');
+    } else {
+      setError('');
+    }
+  };
+
+  const removeFile = (e, type, indexToRemove) => {
+    e.stopPropagation();
+    if (isProcessing) return;
+    const setter = type === 'holerite' ? setHoleriteFiles : setComprovanteFiles;
+    setter(prev => prev.filter((_, idx) => idx !== indexToRemove));
+  };
+
   const handleDragOver = (e) => {
     e.preventDefault();
   };
 
   const handleDrop = (e, type) => {
     e.preventDefault();
-    const file = e.dataTransfer.files[0];
-    if (file && file.type === 'application/pdf') {
-      if (type === 'holerite') {
-        setHoleriteFile(file);
-      } else {
-        setComprovanteFile(file);
-      }
-      setError('');
-    } else {
-      setError('Por favor, envie apenas arquivos PDF.');
-    }
+    if (isProcessing) return;
+    addFiles(e.dataTransfer.files, type);
   };
 
   const handleFileChange = (e, type) => {
-    const file = e.target.files[0];
-    if (file && file.type === 'application/pdf') {
-      if (type === 'holerite') {
-        setHoleriteFile(file);
-      } else {
-        setComprovanteFile(file);
-      }
-      setError('');
-    }
+    addFiles(e.target.files, type);
+    e.target.value = '';
   };
 
   const resetAll = () => {
-    setHoleriteFile(null);
-    setComprovanteFile(null);
+    setHoleriteFiles([]);
+    setComprovanteFiles([]);
     setResults([]);
     setProgress(0);
     setZipBlob(null);
@@ -130,8 +152,8 @@ export default function App() {
   };
 
   const processPDFs = async () => {
-    if (!holeriteFile || !comprovanteFile) {
-      setError('Selecione ambos os arquivos PDF para continuar.');
+    if (holeriteFiles.length === 0 || comprovanteFiles.length === 0) {
+      setError('Selecione ao menos um PDF de holerites e um PDF de comprovantes para continuar.');
       return;
     }
 
@@ -143,35 +165,48 @@ export default function App() {
     setError('');
 
     try {
-      // 1. Carregar PDFs na memória
-      const holeriteBuffer = await holeriteFile.arrayBuffer();
-      const comprovanteBuffer = await comprovanteFile.arrayBuffer();
+      // 1. Carregar todos os PDFs na memória
+      const holeriteBuffers = await Promise.all(holeriteFiles.map(f => f.arrayBuffer()));
+      const comprovanteBuffers = await Promise.all(comprovanteFiles.map(f => f.arrayBuffer()));
 
-      // Passa uma cópia (slice) do buffer para o PDFJS para evitar que ele seja desconectado (detached) pelo Worker
-      const holeritePdfDoc = await pdfjsLib.getDocument({ data: holeriteBuffer.slice(0) }).promise;
-      const comprovantePdfDoc = await pdfjsLib.getDocument({ data: comprovanteBuffer.slice(0) }).promise;
+      // Passa uma cópia (slice) de cada buffer para o PDFJS para evitar que ele seja desconectado (detached) pelo Worker
+      const holeritePdfDocs = await Promise.all(
+        holeriteBuffers.map(buf => pdfjsLib.getDocument({ data: buf.slice(0) }).promise)
+      );
+      const comprovantePdfDocs = await Promise.all(
+        comprovanteBuffers.map(buf => pdfjsLib.getDocument({ data: buf.slice(0) }).promise)
+      );
 
       setProgress(15);
       setStatusMessage('Buscando funcionários nos holerites...');
 
-      // 2. Extrair nomes e páginas dos holerites
+      // 2. Extrair nomes e páginas de todos os arquivos de holerites
       const nomesPaginasHolerites = {};
-      const totalPagesHolerites = holeritePdfDoc.numPages;
+      const totalPagesHolerites = holeritePdfDocs.reduce((sum, doc) => sum + doc.numPages, 0);
+      let processedHoleritePages = 0;
 
-      for (let i = 1; i <= totalPagesHolerites; i++) {
-        const text = await getPageText(holeritePdfDoc, i);
-        // Regex idêntica ao Python, mas suportando caracteres com acento (À-ÿ)
-        const regex = /Empregado\.\:\s*\d+\s*-\s*([\w\s\.\-À-ÿ]+?)\s+Admissão/g;
-        let match;
-        while ((match = regex.exec(text)) !== null) {
-          const nome = match[1].trim();
-          if (!nomesPaginasHolerites[nome]) {
-            nomesPaginasHolerites[nome] = [i - 1]; // 0-indexed para pdf-lib
-          } else {
-            nomesPaginasHolerites[nome].push(i - 1);
+      for (let fileIndex = 0; fileIndex < holeritePdfDocs.length; fileIndex++) {
+        const pdfDoc = holeritePdfDocs[fileIndex];
+        for (let i = 1; i <= pdfDoc.numPages; i++) {
+          const text = await getPageText(pdfDoc, i);
+          // Regex idêntica ao Python, mas suportando caracteres com acento (À-ÿ)
+          const regex = /Empregado\.\:\s*\d+\s*-\s*([\w\s\.\-À-ÿ]+?)\s+Admissão/g;
+          let match;
+          const seenOnPage = new Set();
+          while ((match = regex.exec(text)) !== null) {
+            const nome = match[1].trim();
+            if (seenOnPage.has(nome)) continue;
+            seenOnPage.add(nome);
+
+            if (!nomesPaginasHolerites[nome]) {
+              nomesPaginasHolerites[nome] = [{ fileIndex, pageIndex: i - 1 }];
+            } else {
+              nomesPaginasHolerites[nome].push({ fileIndex, pageIndex: i - 1 });
+            }
           }
+          processedHoleritePages++;
+          setProgress(15 + Math.round((processedHoleritePages / totalPagesHolerites) * 20));
         }
-        setProgress(15 + Math.round((i / totalPagesHolerites) * 20));
       }
 
       const nomesEncontrados = Object.keys(nomesPaginasHolerites);
@@ -182,22 +217,31 @@ export default function App() {
       setProgress(40);
       setStatusMessage('Analisando comprovantes...');
 
-      // 3. Extrair texto de todas as páginas dos comprovantes para correspondência
-      const totalPagesComprovantes = comprovantePdfDoc.numPages;
+      // 3. Extrair texto de todas as páginas de todos os arquivos de comprovantes
+      const totalPagesComprovantes = comprovantePdfDocs.reduce((sum, doc) => sum + doc.numPages, 0);
       const comprovantesTextos = [];
+      let processedComprovantePages = 0;
 
-      for (let i = 1; i <= totalPagesComprovantes; i++) {
-        const text = await getPageText(comprovantePdfDoc, i);
-        comprovantesTextos.push({ index: i - 1, text });
-        setProgress(40 + Math.round((i / totalPagesComprovantes) * 20));
+      for (let fileIndex = 0; fileIndex < comprovantePdfDocs.length; fileIndex++) {
+        const pdfDoc = comprovantePdfDocs[fileIndex];
+        for (let i = 1; i <= pdfDoc.numPages; i++) {
+          const text = await getPageText(pdfDoc, i);
+          comprovantesTextos.push({ fileIndex, pageIndex: i - 1, text });
+          processedComprovantePages++;
+          setProgress(40 + Math.round((processedComprovantePages / totalPagesComprovantes) * 20));
+        }
       }
 
       setProgress(60);
       setStatusMessage('Fazendo o matching e montando novos PDFs...');
 
-      // 4. Carregar com pdf-lib para fatiar/mesclar
-      const libHolerites = await PDFDocument.load(holeriteBuffer);
-      const libComprovantes = await PDFDocument.load(comprovanteBuffer);
+      // 4. Carregar todos os PDFs com pdf-lib para fatiar/mesclar
+      const libHoleritesList = await Promise.all(
+        holeriteBuffers.map(buf => PDFDocument.load(buf))
+      );
+      const libComprovantesList = await Promise.all(
+        comprovanteBuffers.map(buf => PDFDocument.load(buf))
+      );
       
       const zip = new JSZip();
       const processResults = [];
@@ -211,26 +255,26 @@ export default function App() {
         // Criar novo PDF
         const finalPdf = await PDFDocument.create();
 
-        // Adicionar páginas do holerite
-        const holeritePagesCopied = await finalPdf.copyPages(libHolerites, paginasHolerite);
-        holeritePagesCopied.forEach(page => finalPdf.addPage(page));
+        // Adicionar todas as páginas de holerites do funcionário (de todos os arquivos)
+        for (const { fileIndex, pageIndex } of paginasHolerite) {
+          const [holeritePageCopied] = await finalPdf.copyPages(libHoleritesList[fileIndex], [pageIndex]);
+          finalPdf.addPage(holeritePageCopied);
+        }
 
-        // Buscar correspondência no comprovante
-        let comprovanteEncontrado = false;
-        let indexComprovante = -1;
-
+        // Buscar TODAS as correspondências em todos os arquivos de comprovantes
+        const paginasComprovante = [];
         for (const comp of comprovantesTextos) {
           if (comp.text.includes(nome)) {
-            comprovanteEncontrado = true;
-            indexComprovante = comp.index;
-            break;
+            paginasComprovante.push({ fileIndex: comp.fileIndex, pageIndex: comp.pageIndex });
           }
         }
 
-        if (comprovanteEncontrado) {
-          const [comprovantePageCopied] = await finalPdf.copyPages(libComprovantes, [indexComprovante]);
+        for (const { fileIndex, pageIndex } of paginasComprovante) {
+          const [comprovantePageCopied] = await finalPdf.copyPages(libComprovantesList[fileIndex], [pageIndex]);
           finalPdf.addPage(comprovantePageCopied);
         }
+
+        const comprovanteEncontrado = paginasComprovante.length > 0;
 
         // Salvar PDF final do funcionário
         const pdfBytes = await finalPdf.save();
@@ -247,6 +291,8 @@ export default function App() {
         processResults.push({
           nome,
           encontrado: comprovanteEncontrado,
+          qtdHolerites: paginasHolerite.length,
+          qtdComprovantes: paginasComprovante.length,
           arquivo: nomeFinalArquivo
         });
 
@@ -310,51 +356,93 @@ export default function App() {
         <div className="drop-grid">
           {/* Holerites */}
           <div 
-            className={`drop-zone ${holeriteFile ? 'completed' : ''}`}
+            className={`drop-zone ${holeriteFiles.length > 0 ? 'completed' : ''}`}
             onDragOver={handleDragOver}
             onDrop={(e) => handleDrop(e, 'holerite')}
+            onClick={() => !isProcessing && holeriteInputRef.current?.click()}
           >
             <input 
               type="file" 
               accept=".pdf" 
-              className="input-file-hidden" 
+              multiple
+              style={{ display: 'none' }}
               ref={holeriteInputRef}
               onChange={(e) => handleFileChange(e, 'holerite')}
               disabled={isProcessing}
             />
-             <Receipt className="drop-icon" size={48} />
-            <h3>1. Arquivo de Holerites</h3>
-            <p>Arraste o PDF de holerites aqui ou clique para selecionar</p>
-            {holeriteFile && (
-              <div className="file-info">
-                <FileText size={16} />
-                <span>{holeriteFile.name} ({(holeriteFile.size / 1024).toFixed(1)} KB)</span>
-              </div>
+            <Receipt className="drop-icon" size={48} />
+            <h3>1. Arquivos de Holerites {holeriteFiles.length > 0 && `(${holeriteFiles.length})`}</h3>
+            <p>Arraste um ou mais PDFs de holerites aqui ou clique para selecionar</p>
+            {holeriteFiles.length > 0 && (
+              <>
+                <div className="file-list">
+                  {holeriteFiles.map((file, idx) => (
+                    <div className="file-info" key={`${file.name}-${file.size}-${idx}`} onClick={(e) => e.stopPropagation()}>
+                      <div className="file-info-label">
+                        <FileText size={16} style={{ flexShrink: 0 }} />
+                        <span className="file-info-name" title={file.name}>{file.name}</span>
+                        <span className="file-info-size">({(file.size / 1024).toFixed(1)} KB)</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="file-remove-btn"
+                        onClick={(e) => removeFile(e, 'holerite', idx)}
+                        disabled={isProcessing}
+                        title="Remover arquivo"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="file-add-hint">+ Clique ou arraste para adicionar mais PDFs</div>
+              </>
             )}
           </div>
 
           {/* Comprovantes */}
           <div 
-            className={`drop-zone ${comprovanteFile ? 'completed' : ''}`}
+            className={`drop-zone ${comprovanteFiles.length > 0 ? 'completed' : ''}`}
             onDragOver={handleDragOver}
             onDrop={(e) => handleDrop(e, 'comprovante')}
+            onClick={() => !isProcessing && comprovanteInputRef.current?.click()}
           >
             <input 
               type="file" 
               accept=".pdf" 
-              className="input-file-hidden" 
+              multiple
+              style={{ display: 'none' }}
               ref={comprovanteInputRef}
               onChange={(e) => handleFileChange(e, 'comprovante')}
               disabled={isProcessing}
             />
             <CreditCard className="drop-icon" size={48} />
-            <h3>2. Arquivo de Comprovantes</h3>
-            <p>Arraste o PDF de comprovantes aqui ou clique para selecionar</p>
-            {comprovanteFile && (
-              <div className="file-info">
-                <FileText size={16} />
-                <span>{comprovanteFile.name} ({(comprovanteFile.size / 1024).toFixed(1)} KB)</span>
-              </div>
+            <h3>2. Arquivos de Comprovantes {comprovanteFiles.length > 0 && `(${comprovanteFiles.length})`}</h3>
+            <p>Arraste um ou mais PDFs de comprovantes aqui ou clique para selecionar</p>
+            {comprovanteFiles.length > 0 && (
+              <>
+                <div className="file-list">
+                  {comprovanteFiles.map((file, idx) => (
+                    <div className="file-info" key={`${file.name}-${file.size}-${idx}`} onClick={(e) => e.stopPropagation()}>
+                      <div className="file-info-label">
+                        <FileText size={16} style={{ flexShrink: 0 }} />
+                        <span className="file-info-name" title={file.name}>{file.name}</span>
+                        <span className="file-info-size">({(file.size / 1024).toFixed(1)} KB)</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="file-remove-btn"
+                        onClick={(e) => removeFile(e, 'comprovante', idx)}
+                        disabled={isProcessing}
+                        title="Remover arquivo"
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="file-add-hint">+ Clique ou arraste para adicionar mais PDFs</div>
+              </>
             )}
           </div>
         </div>
@@ -364,7 +452,7 @@ export default function App() {
             <button 
               className="btn btn-primary" 
               onClick={processPDFs}
-              disabled={!holeriteFile || !comprovanteFile}
+              disabled={holeriteFiles.length === 0 || comprovanteFiles.length === 0}
               id="btn-processar"
             >
               Processar PDFs
@@ -429,9 +517,20 @@ export default function App() {
                   )}
                   <span className="employee-name">{result.nome}</span>
                 </div>
-                <span className={`badge ${result.encontrado ? 'badge-success' : 'badge-warning'}`}>
-                  {result.encontrado ? 'Comprovante OK' : 'Sem Comprovante'}
-                </span>
+                <div className="badge-group">
+                  {result.qtdHolerites > 1 && (
+                    <span className="badge badge-info">
+                      {result.qtdHolerites} Holerites
+                    </span>
+                  )}
+                  <span className={`badge ${result.encontrado ? 'badge-success' : 'badge-warning'}`}>
+                    {result.qtdComprovantes === 0
+                      ? 'Sem Comprovante'
+                      : result.qtdComprovantes === 1
+                        ? 'Comprovante OK'
+                        : `${result.qtdComprovantes} Comprovantes OK`}
+                  </span>
+                </div>
               </div>
             ))}
           </div>

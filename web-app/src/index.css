@@ -203,16 +203,79 @@ h1 {
   font-size: 0.9rem;
 }
 
-.file-info {
-  margin-top: 1rem;
-  display: inline-flex;
-  align-items: center;
+.file-list {
+  margin-top: 1.25rem;
+  display: flex;
+  flex-direction: column;
   gap: 0.5rem;
-  padding: 0.5rem 1rem;
+  width: 100%;
+  max-height: 190px;
+  overflow-y: auto;
+  text-align: left;
+}
+
+.file-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.75rem;
   background: var(--bg-tertiary);
-  border-radius: 9999px;
+  border-radius: var(--radius-sm);
   font-size: 0.85rem;
   border: 1px solid var(--border-color);
+  width: 100%;
+}
+
+.file-info-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.file-info-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-info-size {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  font-size: 0.78rem;
+}
+
+.file-remove-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.2rem;
+  border-radius: 4px;
+  flex-shrink: 0;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.file-remove-btn:hover:not(:disabled) {
+  color: var(--color-danger);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.file-remove-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.file-add-hint {
+  margin-top: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--color-primary);
+  font-weight: 500;
 }
 
 /* Action Buttons */
@@ -295,11 +358,25 @@ h1 {
   font-weight: 500;
 }
 
+.badge-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .badge {
   font-size: 0.75rem;
   padding: 0.25rem 0.5rem;
   border-radius: 9999px;
   font-weight: 600;
+}
+
+.badge-info {
+  background: rgba(99, 102, 241, 0.15);
+  color: #818cf8;
+  border: 1px solid rgba(99, 102, 241, 0.25);
 }
 
 .badge-success {
